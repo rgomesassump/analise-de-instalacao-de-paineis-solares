@@ -16,9 +16,7 @@ st.set_page_config(
 )
 
 
-# Funções de formatação
-# O Python formata números no padrão americano (1,234.56), então trocamos
-# vírgula e ponto de lugar usando um "X" como auxiliar.
+# Formatação: converte o padrão americano (1,234.56) para o brasileiro (1.234,56)
 
 def brl(valor):
     """Formata em reais: 1234.5 -> R$ 1.234,50"""
@@ -33,15 +31,11 @@ def num(valor, casas=2):
 # ---------------- Cálculos ----------------
 
 def investimento(paineis, preco_painel, custo_instalacao):
-    """Custo total do sistema: painéis + inversor/estrutura/mão de obra.
-
-    Os painéis costumam ser só uma parte do valor de um sistema solar,
-    por isso o resto (inversor, estrutura, instalação) entra separado.
-    """
+    """Custo total do sistema: painéis + inversor, estrutura e instalação."""
     custo_paineis = paineis * preco_painel
     total = custo_paineis + custo_instalacao
 
-    # lista usada para montar a tabela e o gráfico da aba Investimento
+    # dados da tabela e do gráfico da aba Investimento
 
     detalhes = [
         {"item": "Painéis", "valor": custo_paineis},
@@ -53,15 +47,10 @@ def investimento(paineis, preco_painel, custo_instalacao):
 def energia(irradiancia, capacidade_painel, paineis, taxa_desempenho):
     """Energia gerada por ano em três cenários de irradiância.
 
-    Fórmula usada:
-        energia (kWh/ano) = irradiância x potência total (kW) x 365 x taxa de desempenho
-
-    A irradiância em kWh/m²/dia equivale às "horas de sol pleno" do local,
-    ou seja, quantas horas por dia o painel trabalha na potência máxima.
-    A taxa de desempenho desconta as perdas do sistema
-    (inversor, temperatura, sujeira, cabos etc.).
+    energia (kWh/ano) = irradiância x potência total (kW) x 365 x taxa de desempenho
+    A taxa de desempenho desconta as perdas (inversor, temperatura, sujeira, cabos).
     """
-    # irradiância varia com clima e ano, então simulamos 10% para cima e para baixo
+    # cenários: irradiância normal, 10% maior e 10% menor
     irradiancias = (irradiancia, irradiancia * 1.1, irradiancia * 0.9)
     rotulos = ["Normal", "+10%", "-10%"]
 
@@ -75,19 +64,18 @@ def energia(irradiancia, capacidade_painel, paineis, taxa_desempenho):
             "energia_gerada": irr * potencia_total * 365 * taxa_desempenho,
         })
 
-    # média dos três cenários, usada no resumo do topo da página
+    # média dos três cenários (usada no resumo)
     media = sum(d["energia_gerada"] for d in detalhes) / len(detalhes)
     return media, detalhes
 
 
 def retorno_financeiro(valor_investimento, det_ene, custo_kwh):
-    """Economia anual e payback usando a energia de cada cenário.
+    """Economia anual e payback de cada cenário.
 
-    Economia = energia gerada x preço do kWh (o que deixa de ser pago na conta).
-    Payback  = investimento / economia anual (anos até o sistema se pagar).
+    economia = energia gerada x preço do kWh
+    payback  = investimento / economia anual
     """
-    # liga cada cenário de irradiância a um cenário financeiro:
-    # pouco sol = conservador, sol normal = moderado, muito sol = otimista
+    # menos sol = conservador, sol normal = moderado, mais sol = otimista
     cenarios = {"-10%": "Conservador", "Normal": "Moderado", "+10%": "Otimista"}
     por_cenario = {d["cenario"]: d["energia_gerada"] for d in det_ene}
 
@@ -95,7 +83,7 @@ def retorno_financeiro(valor_investimento, det_ene, custo_kwh):
     for chave, rotulo in cenarios.items():
         energia_ano = por_cenario[chave]
         economia_anual = energia_ano * custo_kwh
-        # evita divisão por zero se não houver geração (ex.: kWh = 0)
+        # evita divisão por zero quando não há economia
         payback = valor_investimento / economia_anual if economia_anual > 0 else float("inf")
         detalhes.append({
             "cenario": rotulo,
@@ -157,12 +145,11 @@ def grafico_retorno(det_ret):
 
 
 # ---------------- Interface ----------------
-# O Streamlit roda o arquivo inteiro de novo toda vez que um valor muda,
-# por isso os cálculos e gráficos se atualizam sozinhos.
+# O Streamlit reexecuta o arquivo a cada alteração, atualizando cálculos e gráficos
 
 st.title("Sistema de Análise de Energia Solar Fotovoltaica")
 
-# barra lateral com os dados de entrada
+# dados de entrada na barra lateral
 with st.sidebar:
     st.header("Dados do sistema")
     paineis = st.number_input("Número de painéis solares", min_value=1, value=10, step=1)
@@ -178,9 +165,9 @@ with st.sidebar:
     taxa_desempenho = st.slider("Taxa de desempenho do sistema (%)", min_value=60,
                                 max_value=90, value=78,
                                 help="Desconta perdas no inversor, temperatura, sujeira e cabos. "
-                                     "O normal fica entre 75% e 80%.") / 100  # vira 0,78
+                                     "O normal fica entre 75% e 80%.") / 100  # converte % para decimal
 
-# Cálculos (a ordem importa: o retorno depende da energia, que depende dos dados acima)
+# Cálculos
 valor_investimento, det_inv = investimento(paineis, preco_painel, custo_instalacao)
 energia_media, det_ene = energia(irradiancia, capacidade_painel, paineis, taxa_desempenho)
 economia_media, det_ret = retorno_financeiro(valor_investimento, det_ene, custo_kwh)
@@ -199,7 +186,7 @@ c3.metric("Economia anual média", brl(economia_media))
 c4.metric("Payback médio", f"{num(valor_investimento / economia_media, 1)} anos"
           if economia_media > 0 else "-")
 
-# cada aba mostra uma tabela com os números formatados e o gráfico correspondente
+# abas com tabela e gráfico de cada análise
 aba_inv, aba_ene, aba_ret = st.tabs(["Investimento", "Energia gerada", "Retorno financeiro"])
 
 with aba_inv:
