@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Sistema de Análise de Energia Solar Fotovoltaica — versão Streamlit
+Sistema de Analise de Energia Solar Fotovoltaica - versao Streamlit
 Execute com:  streamlit run app.py
 """
 
@@ -25,30 +25,26 @@ def num(valor, casas=2):
     return f"{valor:,.{casas}f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
-# ─────────────────────────────────────────────
-# Funções de cálculo (mesma lógica do original, sem prints)
-# ─────────────────────────────────────────────
-def investimento(paineis, preco_painel, custo_kwh, capacidade_painel, irradiancia):
-    """Custo total do sistema em três cenários de capacidade."""
-    capacidades = (capacidade_painel, capacidade_painel * 1.2, capacidade_painel * 0.8)
-    rotulos = ["Normal", "+20%", "-20%"]
-    valor_investimento = paineis * preco_painel
+# ---------------- Cálculos ----------------
 
-    detalhes = []
-    for rotulo, cap in zip(rotulos, capacidades):
-        custo_ano = custo_kwh * (irradiancia * 365) * cap * paineis
-        detalhes.append({
-            "cenario": rotulo,
-            "custo_ano": custo_ano,
-            "custo_total": valor_investimento + custo_ano,
-        })
+def investimento(paineis, preco_painel, custo_instalacao):
+    """Custo total do sistema: painéis + inversor/estrutura/mão de obra."""
+    custo_paineis = paineis * preco_painel
+    total = custo_paineis + custo_instalacao
 
-    media = sum(d["custo_total"] for d in detalhes) / len(detalhes)
-    return media, detalhes
+    detalhes = [
+        {"item": "Painéis", "valor": custo_paineis},
+        {"item": "Inversor, estrutura e instalação", "valor": custo_instalacao},
+    ]
+    return total, detalhes
 
 
-def energia(irradiancia, capacidade_painel, paineis):
-    """Energia gerada por ano em três cenários de irradiância."""
+def energia(irradiancia, capacidade_painel, paineis, taxa_desempenho):
+    """Energia gerada por ano em três cenários de irradiância.
+
+    A taxa de desempenho desconta as perdas do sistema
+    (inversor, temperatura, sujeira, cabos etc.).
+    """
     irradiancias = (irradiancia, irradiancia * 1.1, irradiancia * 0.9)
     rotulos = ["Normal", "+10%", "-10%"]
 
@@ -57,25 +53,27 @@ def energia(irradiancia, capacidade_painel, paineis):
         detalhes.append({
             "cenario": rotulo,
             "irradiancia": irr,
-            "energia_gerada": irr * capacidade_painel * paineis * 365,
+            "energia_gerada": irr * capacidade_painel * paineis * 365 * taxa_desempenho,
         })
 
     media = sum(d["energia_gerada"] for d in detalhes) / len(detalhes)
     return media, detalhes
 
 
-def retorno_financeiro(valor_investimento, energia_gerada, custo_kwh):
-    """Economia anual e payback em três cenários de eficiência."""
-    taxas = (0.8, 1.0, 1.2)
-    rotulos = ["Conservador", "Moderado", "Otimista"]
+def retorno_financeiro(valor_investimento, det_ene, custo_kwh):
+    """Economia anual e payback usando a energia de cada cenário."""
+    # pior irradiância = conservador, melhor = otimista
+    cenarios = {"-10%": "Conservador", "Normal": "Moderado", "+10%": "Otimista"}
+    por_cenario = {d["cenario"]: d["energia_gerada"] for d in det_ene}
 
     detalhes = []
-    for taxa, rotulo in zip(taxas, rotulos):
-        economia_anual = energia_gerada * custo_kwh * taxa
+    for chave, rotulo in cenarios.items():
+        energia_ano = por_cenario[chave]
+        economia_anual = energia_ano * custo_kwh
         payback = valor_investimento / economia_anual if economia_anual > 0 else float("inf")
         detalhes.append({
             "cenario": rotulo,
-            "eficiencia": int(taxa * 100),
+            "energia": energia_ano,
             "economia_anual": economia_anual,
             "payback": payback,
         })
@@ -84,24 +82,17 @@ def retorno_financeiro(valor_investimento, energia_gerada, custo_kwh):
     return media, detalhes
 
 
-# ─────────────────────────────────────────────
-# Gráficos (retornam a figura em vez de chamar .show())
-# ─────────────────────────────────────────────
-def grafico_investimento(det_inv):
-    cen = [d["cenario"] for d in det_inv]
-    ano = [d["custo_ano"] for d in det_inv]
-    tot = [d["custo_total"] for d in det_inv]
+# ---------------- Gráficos ----------------
 
-    fig = go.Figure()
-    fig.add_trace(go.Bar(name="Custo Anual (R$)", x=cen, y=ano,
-                         text=[brl(v) for v in ano], textposition="auto"))
-    fig.add_trace(go.Bar(name="Custo Total no Cenário (R$)", x=cen, y=tot,
-                         text=[brl(v) for v in tot], textposition="auto"))
+def grafico_investimento(det_inv):
+    itens = [d["item"] for d in det_inv]
+    valores = [d["valor"] for d in det_inv]
+
+    fig = go.Figure(go.Bar(x=itens, y=valores, text=[brl(v) for v in valores],
+                           textposition="auto"))
     fig.update_layout(
-        title="Análise de Investimento e Custos por Cenário de Capacidade",
-        xaxis_title="Cenário de Capacidade do Painel",
+        title="Composição do Investimento",
         yaxis_title="Valor (R$)",
-        barmode="group",
         template="plotly_white",
     )
     return fig
@@ -123,7 +114,7 @@ def grafico_energia(det_ene):
 
 
 def grafico_retorno(det_ret):
-    cen = [f"{d['cenario']} ({d['eficiencia']}%)" for d in det_ret]
+    cen = [d["cenario"] for d in det_ret]
     eco = [d["economia_anual"] for d in det_ret]
     pay = [d["payback"] for d in det_ret]
 
@@ -134,57 +125,56 @@ def grafico_retorno(det_ret):
     fig.add_trace(go.Bar(x=cen, y=[0 if v == float("inf") else v for v in pay],
                          text=["∞" if v == float("inf") else f"{num(v, 1)} anos" for v in pay],
                          textposition="auto", name="Payback"), row=1, col=2)
-    fig.update_layout(title="Retorno Financeiro por Cenário de Eficiência",
+    fig.update_layout(title="Retorno Financeiro por Cenário",
                       showlegend=False, template="plotly_white")
     return fig
 
 
-# ─────────────────────────────────────────────
-# Interface
-# ─────────────────────────────────────────────
-st.title("☀️ Sistema de Análise de Energia Solar Fotovoltaica")
+# ---------------- Interface ----------------
+
+st.title("Sistema de Análise de Energia Solar Fotovoltaica")
 
 with st.sidebar:
     st.header("Dados do sistema")
     paineis = st.number_input("Número de painéis solares", min_value=1, value=10, step=1)
     preco_painel = st.number_input("Preço por painel (R$)", min_value=0.0, value=1500.0, step=50.0)
+    custo_instalacao = st.number_input("Inversor, estrutura e instalação (R$)", min_value=0.0,
+                                       value=15000.0, step=500.0)
     capacidade_painel = st.number_input("Capacidade de cada painel (kW)", min_value=0.0,
                                         value=0.55, step=0.05, format="%.2f")
     custo_kwh = st.number_input("Custo do kWh (R$)", min_value=0.0, value=0.85,
                                 step=0.01, format="%.2f")
     irradiancia = st.number_input("Irradiância média local (kWh/m²/dia)", min_value=0.0,
                                   value=5.0, step=0.1, format="%.2f")
+    taxa_desempenho = st.slider("Taxa de desempenho do sistema (%)", min_value=60,
+                                max_value=90, value=78,
+                                help="Desconta perdas no inversor, temperatura, sujeira e cabos. "
+                                     "O normal fica entre 75% e 80%.") / 100
 
-# Cálculos (refeitos automaticamente sempre que um valor muda)
-valor_investimento = paineis * preco_painel
-custo_medio, det_inv = investimento(paineis, preco_painel, custo_kwh, capacidade_painel, irradiancia)
-energia_media, det_ene = energia(irradiancia, capacidade_painel, paineis)
-economia_media, det_ret = retorno_financeiro(valor_investimento, energia_media, custo_kwh)
+# Cálculos
+valor_investimento, det_inv = investimento(paineis, preco_painel, custo_instalacao)
+energia_media, det_ene = energia(irradiancia, capacidade_painel, paineis, taxa_desempenho)
+economia_media, det_ret = retorno_financeiro(valor_investimento, det_ene, custo_kwh)
 
-# Aviso de investimento alto/baixo
 if valor_investimento > 30000:
     st.warning(f"O investimento é alto (maior que R$ 30.000): {brl(valor_investimento)}")
 else:
     st.success(f"O investimento é baixo (menor ou igual a R$ 30.000): {brl(valor_investimento)}")
 
-# Resumo final
+# Resumo
 st.subheader("Resumo final")
-c1, c2, c3, c4, c5 = st.columns(5)
-c1.metric("Valor do investimento", brl(valor_investimento))
-c2.metric("Custo médio projetado", brl(custo_medio))
-c3.metric("Energia média gerada", f"{num(energia_media)} kWh/ano")
-c4.metric("Economia anual média", brl(economia_media))
-c5.metric("Payback médio", f"{num(valor_investimento / economia_media, 1)} anos"
-          if economia_media > 0 else "—")
+c1, c2, c3, c4 = st.columns(4)
+c1.metric("Investimento total", brl(valor_investimento))
+c2.metric("Energia média gerada", f"{num(energia_media)} kWh/ano")
+c3.metric("Economia anual média", brl(economia_media))
+c4.metric("Payback médio", f"{num(valor_investimento / economia_media, 1)} anos"
+          if economia_media > 0 else "-")
 
-# Abas com tabela + gráfico de cada análise
-aba_inv, aba_ene, aba_ret = st.tabs(["💰 Investimento", "⚡ Energia gerada", "📈 Retorno financeiro"])
+aba_inv, aba_ene, aba_ret = st.tabs(["Investimento", "Energia gerada", "Retorno financeiro"])
 
 with aba_inv:
-    df = pd.DataFrame(det_inv).rename(columns={
-        "cenario": "Cenário", "custo_ano": "Custo Anual", "custo_total": "Total"})
-    df["Custo Anual"] = df["Custo Anual"].map(brl)
-    df["Total"] = df["Total"].map(brl)
+    df = pd.DataFrame(det_inv).rename(columns={"item": "Item", "valor": "Valor"})
+    df["Valor"] = df["Valor"].map(brl)
     st.dataframe(df, hide_index=True, use_container_width=True)
     st.plotly_chart(grafico_investimento(det_inv), use_container_width=True)
 
@@ -199,8 +189,9 @@ with aba_ene:
 
 with aba_ret:
     df = pd.DataFrame(det_ret).rename(columns={
-        "cenario": "Cenário", "eficiencia": "Eficiência (%)",
+        "cenario": "Cenário", "energia": "Energia (kWh/ano)",
         "economia_anual": "Economia anual", "payback": "Payback (anos)"})
+    df["Energia (kWh/ano)"] = df["Energia (kWh/ano)"].map(num)
     df["Economia anual"] = df["Economia anual"].map(brl)
     df["Payback (anos)"] = df["Payback (anos)"].map(
         lambda v: "∞" if v == float("inf") else num(v, 1))
