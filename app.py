@@ -301,7 +301,6 @@ with st.sidebar:
                 if res:
                     st.session_state["lat"], st.session_state["lon"], desc = res
                     st.session_state["local_descricao"] = desc
-                    st.rerun()
                 else:
                     st.error("Cidade não encontrada. Tente informar cidade e estado.")
 
@@ -312,7 +311,6 @@ with st.sidebar:
                 if res:
                     st.session_state["lat"], st.session_state["lon"], desc = res
                     st.session_state["local_descricao"] = desc
-                    st.rerun()
                 else:
                     st.error("CEP não encontrado ou sem coordenadas disponíveis.")
 
@@ -430,7 +428,3 @@ with aba_ret:
         lambda v: "∞" if v == float("inf") else num(v, 1))
     st.dataframe(df, hide_index=True, width="stretch")
     st.plotly_chart(grafico_retorno(det_ret), width="stretch")
-    st.plotly_chart(grafico_acumulado(det_ret, valor_investimento), width="stretch")
-    st.caption("A economia considera a perda de rendimento dos painéis e o reajuste da tarifa "
-               "definidos na barra lateral. Não inclui manutenção, troca do inversor "
-               "nem a taxa mínima da conta de luz.")
