@@ -1,5 +1,7 @@
+import re
 import pandas as pd
 import plotly.graph_objects as go
+import requests
 import streamlit as st
 from plotly.subplots import make_subplots
 
@@ -8,6 +10,7 @@ st.set_page_config(
     page_icon="☀️",
     layout="wide",
 )
+
 
 def brl(valor):
     """Formata em reais: 1234.5 -> R$ 1.234,50"""
@@ -19,7 +22,94 @@ def num(valor, casas=2):
     return f"{valor:,.{casas}f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
-# Cálculos 
+# APIs de Localização e Irradiação Solar
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def buscar_coords_por_cidade(nome_cidade: str):
+    """Retorna (lat, lon, descricao) usando Open-Meteo Geocoding."""
+    if not nome_cidade or not nome_cidade.strip():
+        return None
+    url = "https://geocoding-api.open-meteo.com/v1/search"
+    params = {
+        "name": nome_cidade.strip(),
+        "count": 1,
+        "language": "pt",
+        "format": "json",
+    }
+    try:
+        resp = requests.get(url, params=params, timeout=10)
+        resp.raise_for_status()
+        resultados = resp.json().get("results") or []
+        if not resultados:
+            return None
+        item = resultados[0]
+        lat = float(item["latitude"])
+        lon = float(item["longitude"])
+        partes = [item.get("name"), item.get("admin1"), item.get("country")]
+        descricao = ", ".join(p for p in partes if p)
+        return lat, lon, descricao
+    except requests.RequestException:
+        return None
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def buscar_coords_por_cep(cep: str):
+    """Busca coordenadas via BrasilAPI para um CEP brasileiro."""
+    cep_limpo = re.sub(r"\D", "", cep or "")
+    if len(cep_limpo) != 8:
+        return None
+
+    url = f"https://brasilapi.com.br/api/cep/v2/{cep_limpo}"
+    try:
+        resp = requests.get(url, timeout=10)
+        resp.raise_for_status()
+        dados = resp.json()
+        coords = (dados.get("location") or {}).get("coordinates") or {}
+        lat_raw = coords.get("latitude")
+        lon_raw = coords.get("longitude")
+
+        # Usa latitude/longitude diretas se o CEP retornar essas coordenadas
+        if lat_raw is not None and lon_raw is not None:
+            desc = f"{dados.get('city', '')} - {dados.get('state', '')}".strip(" -")
+            return float(lat_raw), float(lon_raw), desc
+
+        # Fallback: geocodifica pela cidade/UF quando o CEP não traz coordenadas
+        cidade_uf = f"{dados.get('city', '')} {dados.get('state', '')}".strip()
+        if cidade_uf:
+            return buscar_coords_por_cidade(cidade_uf)
+        return None
+    except requests.RequestException:
+        return None
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def buscar_irradiancia_open_meteo(lat: float, lon: float, dias: int = 30):
+    """Busca radiação diária média (kWh/m²/dia) via Open-Meteo para lat/lon."""
+    url = "https://api.open-meteo.com/v1/forecast"
+    params = {
+        "latitude": lat,
+        "longitude": lon,
+        "daily": "shortwave_radiation_sum",
+        "past_days": dias,
+        "forecast_days": 1,
+        "timezone": "auto",
+    }
+    try:
+        resp = requests.get(url, params=params, timeout=10)
+        resp.raise_for_status()
+        dados = resp.json()
+        valores_mj = dados.get("daily", {}).get("shortwave_radiation_sum", [])
+        valores_validos = [v for v in valores_mj if isinstance(v, (int, float))]
+        if not valores_validos:
+            return None
+        # Converte MJ/m²/dia para kWh/m²/dia (1 kWh = 3,6 MJ)
+        media_kwh_m2_dia = (sum(valores_validos) / len(valores_validos)) / 3.6
+        return round(media_kwh_m2_dia, 2)
+    except requests.RequestException:
+        return None
+
+
+# Cálculos
 
 def investimento(paineis, preco_painel, custo_instalacao):
     """Custo total do sistema: painéis + inversor, estrutura e instalação."""
@@ -27,7 +117,6 @@ def investimento(paineis, preco_painel, custo_instalacao):
     total = custo_paineis + custo_instalacao
 
     # dados da tabela e do gráfico da aba investimento
-
     detalhes = [
         {"item": "Painéis", "valor": custo_paineis},
         {"item": "Inversor, estrutura e instalação", "valor": custo_instalacao},
@@ -186,8 +275,83 @@ def grafico_acumulado(det_ret, valor_investimento):
 
 st.title("Sistema de Análise de Energia Solar Fotovoltaica")
 
+st.session_state.setdefault("lat", -22.9068)
+st.session_state.setdefault("lon", -43.1729)
+st.session_state.setdefault("local_descricao", "Rio de Janeiro, Rio de Janeiro, Brasil")
+
 # dados de entrada na barra lateral
 with st.sidebar:
+    st.header("Localização e irradiação")
+    fonte_irr = st.radio(
+        "Origem da irradiação",
+        ["API Open-Meteo (por localização)", "Informar manualmente"],
+        index=0,
+    )
+
+    if fonte_irr == "API Open-Meteo (por localização)":
+        modo_busca = st.selectbox(
+            "Preencher coordenadas por",
+            ["Coordenadas manuais", "Cidade", "CEP"],
+        )
+
+        if modo_busca == "Cidade":
+            cidade_input = st.text_input("Cidade (ex.: Rio de Janeiro ou Belo Horizonte)")
+            if st.button("Buscar cidade"):
+                res = buscar_coords_por_cidade(cidade_input)
+                if res:
+                    st.session_state["lat"], st.session_state["lon"], desc = res
+                    st.session_state["local_descricao"] = desc
+                    st.rerun()
+                else:
+                    st.error("Cidade não encontrada. Tente informar cidade e estado.")
+
+        elif modo_busca == "CEP":
+            cep_input = st.text_input("CEP (ex.: 20040-020)")
+            if st.button("Buscar CEP"):
+                res = buscar_coords_por_cep(cep_input)
+                if res:
+                    st.session_state["lat"], st.session_state["lon"], desc = res
+                    st.session_state["local_descricao"] = desc
+                    st.rerun()
+                else:
+                    st.error("CEP não encontrado ou sem coordenadas disponíveis.")
+
+        if st.session_state.get("local_descricao"):
+            st.caption(f"Local selecionado: {st.session_state['local_descricao']}")
+
+        lat = st.number_input("Latitude", min_value=-90.0, max_value=90.0,
+                              step=0.01, format="%.4f", key="lat")
+        lon = st.number_input("Longitude", min_value=-180.0, max_value=180.0,
+                              step=0.01, format="%.4f", key="lon")
+
+        irr_api = buscar_irradiancia_open_meteo(lat, lon)
+        if irr_api is not None:
+            st.success(f"Média obtida pela API: {num(irr_api)} kWh/m²/dia")
+            irradiancia = st.number_input(
+                "Irradiação média local (kWh/m²/dia)",
+                min_value=0.0,
+                value=float(irr_api),
+                step=0.1,
+                format="%.2f",
+            )
+        else:
+            st.warning("Não foi possível consultar a API agora. Preencha manualmente.")
+            irradiancia = st.number_input(
+                "Irradiação média local (kWh/m²/dia)",
+                min_value=0.0,
+                value=5.0,
+                step=0.1,
+                format="%.2f",
+            )
+    else:
+        irradiancia = st.number_input(
+            "Irradiação média local (kWh/m²/dia)",
+            min_value=0.0,
+            value=5.0,
+            step=0.1,
+            format="%.2f",
+        )
+
     st.header("Dados do sistema")
     paineis = st.number_input("Número de painéis solares", min_value=1, value=10, step=1)
     preco_painel = st.number_input("Preço por painel (R$)", min_value=0.0, value=1500.0, step=50.0)
@@ -197,8 +361,6 @@ with st.sidebar:
                                         value=0.55, step=0.05, format="%.2f")
     custo_kwh = st.number_input("Custo do kWh (R$)", min_value=0.0, value=0.85,
                                 step=0.01, format="%.2f")
-    irradiancia = st.number_input("Irradiância média local (kWh/m²/dia)", min_value=0.0,
-                                  value=5.0, step=0.1, format="%.2f")
     taxa_desempenho = st.slider("Taxa de desempenho do sistema (%)", min_value=60,
                                 max_value=90, value=78,
                                 help="Desconta perdas no inversor, temperatura, sujeira e cabos. "
